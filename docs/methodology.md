@@ -114,7 +114,16 @@ HOG is sensitive to alignment/lighting. Per-category models require correct manu
 There is no open-set category rejection, calibrated defect probability, production safety guarantee or
 defect-type classifier. A balanced training/calibration tradeoff reduces fit data for small categories.
 
-Localization is deferred. A real extension would extract spatial CNN features, build a fit-normal patch
-reference bank, score patch nearest-neighbor distance, interpolate an anomaly map and compare pixel
-AUROC/AP against untouched test masks. Pixel thresholds also require normal-only calibration; test masks
-cannot be used for tuning. An edge map, attention graphic or random heatmap is not defect localization.
+The separately implemented `patch_nn` extension extracts frozen layer2/layer3 spatial CNN features,
+projects them to 96 dimensions and samples a normal-fit reference bank with at most 4,096 patches.
+Patch nearest-neighbor distances form genuine anomaly maps. The mean top 1% patch distance is the image
+score, calibrated with independent normal images. The display scale is a fixed category-specific 99.5th
+normal-calibration patch percentile, not per-image min/max stretching. This is a random-bank compact
+extension, not a reproduction of full PatchCore. Complete image and pixel AUROC/AP evaluation across
+all 15 categories is required before the UI enables it; pixel reporting uses 224 x 224 maps/masks.
+See `localization_protocol.md` for the frozen design and `localization_results.md` after completion.
+
+This extension was developed after core benchmark errors had already been observed. Its reporting on
+the same official test split is exploratory, not a new untouched confirmation. Core thresholds and the
+predeclared candidate are retained. Test labels/masks never fit references, calibrate thresholds or
+change settings to make demos pass. Future tuned comparisons need independent validation and testing.

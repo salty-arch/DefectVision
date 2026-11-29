@@ -12,6 +12,8 @@ from PIL import UnidentifiedImageError
 from src.config import ROOT, CATEGORIES, EXPERIMENTS
 from src.inference import Inspector, read_registry
 from src.preprocessing import load_rgb
+from src.demo import demo_reference
+from src.localization import read_spatial_registry, SpatialInspector, anomaly_overlay
 
 st.set_page_config(page_title='DefectVision AI', page_icon='🔬', layout='wide')
 st.markdown('''<style>
@@ -26,6 +28,8 @@ div[data-testid="stSidebar"]{border-right:1px solid #29435a}
 
 @st.cache_resource(max_entries=1)
 def inspector(category, experiment, registry_stamp, model_dir, baseline_mode):
+    if experiment=='patch_nn':
+        return SpatialInspector(category,Path(model_dir),ROOT/'results')
     return Inspector(category, experiment, Path(model_dir), allow_baseline=baseline_mode)
 
 
@@ -63,13 +67,21 @@ st.sidebar.caption('INDUSTRIAL QUALITY INSPECTION')
 page = st.sidebar.radio('Workspace', ['Dashboard', 'Product Inspection', 'Model Analytics',
                                       'Inspection History', 'About and Methodology'], key='workspace_page')
 st.sidebar.divider()
-st.sidebar.success(f'{len(registry["artifacts"])} trained detectors available') if registry else st.sidebar.warning('Models unavailable')
+st.sidebar.success(f'{len(registry["artifacts"])} core detectors available') if registry else st.sidebar.warning('Models unavailable')
 st.sidebar.caption('AIC354 · COMSATS Lahore · Fall 2026')
 st.sidebar.caption('Academic prototype. Not a certified industrial safety system.')
 st.session_state.setdefault('history', [])
 st.markdown('<p class="eyebrow">DEFECTVISION / QUALITY INTELLIGENCE</p>', unsafe_allow_html=True)
 available_experiments = ([e for e in EXPERIMENTS if all(f'{e}/{c}' in registry['artifacts'] for c in CATEGORIES)]
                          if registry else list(EXPERIMENTS))
+core_experiments = available_experiments.copy()
+try:
+    spatial_registry = read_spatial_registry() if not baseline_mode else None
+except (ValueError,OSError,KeyError,json.JSONDecodeError):
+    spatial_registry = None
+if spatial_registry is not None:
+    available_experiments = core_experiments+['patch_nn']
+    st.sidebar.caption('15 spatial detectors available with evaluated anomaly maps.')
 if baseline_mode:
     st.warning('HOG baseline only: both traditional experiments cover all 15 categories. '
                'ResNet experiments and final model are pending; this is not the completed four-model comparison.')
@@ -82,12 +94,15 @@ if page == 'Dashboard':
     stats = st.columns(4)
     stats[0].metric('Benchmark images', '5,354')
     stats[1].metric('Product categories', '15')
-    stats[2].metric('Trained / required experiments', f'{len(available_experiments) if registry else 0} / 4')
-    stats[3].metric('Trained detectors', len(registry['artifacts']) if registry else 'Pending')
+    stats[2].metric('Trained / required core experiments', f'{len(core_experiments) if registry else 0} / 4')
+    stats[3].metric('Core detectors', len(registry['artifacts']) if registry else 'Pending')
     st.caption('Benchmark specifications above describe official MVTec AD; they are not a claim of locally loaded data.')
+    if spatial_registry:
+        st.info('Additional spatial inspection is available: 15 evaluated patch-neighbor detectors with real anomaly maps. '
+                'This exploratory extension is separate from the four core experiments.')
     if registry:
         st.success(f"Validated full dataset: {registry['dataset']['total_images']:,} images. "
-                   f"Final deployment candidate: {registry.get('final_model') or 'Pending — ResNet18+kNN'}.")
+                   f"Predeclared core candidate: {registry.get('final_model') or 'Pending — ResNet18+kNN'}.")
     else:
         st.warning('Training has not completed. Prepare the full dataset, train all four experiments, '
                    'then evaluate. See README.md for commands. Inspection is disabled until artifacts are ready.')
@@ -108,8 +123,8 @@ if page == 'Dashboard':
                 st.caption('Measured HOG baselines. These are not final-model results.')
             else:
                 row = macro[macro.experiment == result_data['selected_model']].iloc[0]
-                st.metric('Final model · macro AUROC', f'{row.auroc:.3f}')
-                st.metric('Final model · macro average precision', f'{row.average_precision:.3f}')
+                st.metric('Core candidate · macro AUROC', f'{row.auroc:.3f}')
+                st.metric('Core candidate · macro average precision', f'{row.average_precision:.3f}')
             st.caption('Equal-weight means over 15 categories on the unchanged official test split.')
         else:
             st.caption('Full evaluation results are pending. No estimated performance is displayed.')
@@ -117,13 +132,19 @@ if page == 'Dashboard':
 elif page == 'Product Inspection':
     st.title('Product inspection')
     st.write('Choose the correct product category before inspection. Scores are model-specific, not probabilities.')
+    st.caption('Predictions can miss defects and raise false alarms. Dataset demo reference labels are shown separately after inspection.')
+    if spatial_registry:
+        st.info('Choose patch_nn for spatial inspection and a model-generated anomaly heatmap. '
+                'The four original models provide image-level decisions.')
     a, b = st.columns(2)
     category = a.selectbox('Product category', CATEGORIES, format_func=lambda x: x.replace('_', ' ').title(), key='inspection_category')
-    selected = registry.get('final_model') if registry else None
+    # Default chosen for the requested map capability, before extension test results.
+    # The original core study's predeclared candidate/metrics remain unchanged.
+    selected = 'patch_nn' if spatial_registry else (registry.get('final_model') if registry else None)
     default = available_experiments.index(selected) if selected in available_experiments else 0
     experiment = b.selectbox('Detection model', available_experiments, index=default, key='inspection_model')
     source = st.radio('Image source', ['Upload image', 'Demo image'], horizontal=True, key='inspection_source')
-    image_source = None
+    image_source, data_root = None, None
     if source == 'Upload image':
         image_source = st.file_uploader('JPG, JPEG or PNG · up to 10 MB and 16 megapixels', type=['jpg', 'jpeg', 'png'])
     else:
@@ -158,11 +179,20 @@ elif page == 'Product Inspection':
                     try:
                         started = time.perf_counter()
                         with st.spinner('Running inspection…'):
-                            stamp = (model_dir/'registry.json').stat().st_mtime_ns
-                            report = inspector(category, experiment, stamp, str(model_dir), baseline_mode).inspect(image)
+                            registry_path = model_dir/('localization/registry.json' if experiment=='patch_nn' else 'registry.json')
+                            stamp = registry_path.stat().st_mtime_ns
+                            detector = inspector(category, experiment, stamp, str(model_dir), baseline_mode)
+                            if experiment=='patch_nn':
+                                report, raw_map = detector.inspect_with_map(image)
+                            else:
+                                report, raw_map = detector.inspect(image), None
                         report['inspection_total_ms'] = 1000*(time.perf_counter()-started)
                         report['timestamp_utc'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
                         report['filename'] = getattr(image_source, 'name', 'uploaded-image')
+                        reference = demo_reference(image_source,category,data_root)
+                        if reference:
+                            report.update(reference)
+                            report['matches_reference'] = int(report['defective'])==reference['reference_label']
                         st.session_state['history'].insert(0, report)
                         st.session_state['history'] = st.session_state['history'][:200]
                         if report['defective']:
@@ -176,7 +206,23 @@ elif page == 'Product Inspection':
                                    f'Inspection completed in {report["inspection_total_ms"]/1000:.2f} s '
                                    f'(image processing: {report["inference_ms"]:.1f} ms).')
                         st.info(report['recommendation'])
-                        st.caption('Image-level detection only. Pixel localization is not implemented; no heatmap is shown.')
+                        if reference:
+                            truth = 'Defective' if reference['reference_label'] else 'Normal'
+                            st.caption(f'Dataset reference: {truth} ({reference["reference_defect"].replace("_"," ")}). '
+                                       'The annotation is not an input to the detector.')
+                            if not report['matches_reference']:
+                                kind = 'missed defect' if reference['reference_label'] else 'false alarm on a normal example'
+                                st.warning(f'Model error on this known example: {kind}. This is an actual limitation; '
+                                           'the prediction has not been changed to match the annotation.')
+                        if raw_map is not None:
+                            overlay, heatmap = anomaly_overlay(image,raw_map,report['map_scale'])
+                            preview.image(overlay,caption='Spatial anomaly overlay: actual distances to normal reference patches',use_container_width=True)
+                            preview.image(heatmap,caption='Fixed category scale: blue = low distance, red = at/above normal-calibration 99.5th percentile',use_container_width=True)
+                            st.caption('Exploratory patch-neighbor model; not a full PatchCore reproduction. '
+                                       'Map colors are feature distances, not defect probabilities. Pixel metrics use 224 x 224 masks.')
+                        else:
+                            st.caption('This detector uses global image features. Choose patch_nn for a spatial map.' if spatial_registry
+                                       else 'Spatial detector training/evaluation is not installed; this model provides an image-level decision.')
                     except Exception as exc:
                         st.error(f'Inspection failed: {type(exc).__name__}: {exc}')
         except (UnidentifiedImageError, OSError, ValueError) as exc:
@@ -196,7 +242,7 @@ elif page == 'Model Analytics':
         subset = metrics[metrics.category == category]
         st.dataframe(subset, hide_index=True, use_container_width=True)
         st.plotly_chart(px.bar(subset, x='experiment', y=measure, color='experiment', range_y=[0, 1]), use_container_width=True)
-        experiment = st.selectbox('Inspect curves and confusion matrix', available_experiments)
+        experiment = st.selectbox('Inspect curves and confusion matrix', core_experiments)
         row = subset[subset.experiment == experiment].iloc[0]
         confusion = [[int(row.tn), int(row.fp)], [int(row.fn), int(row.tp)]]
         st.plotly_chart(px.imshow(confusion, x=['Normal','Defect'], y=['Normal','Defect'], text_auto=True,
@@ -214,6 +260,28 @@ elif page == 'Model Analytics':
         right.plotly_chart(pr, use_container_width=True)
         st.download_button('Download reported results CSV', metrics.to_csv(index=False), 'defectvision_metrics.csv','text/csv')
     st.subheader('Evaluation protocol')
+    if spatial_registry:
+        spatial_results = json.loads((ROOT/'results/localization/metrics.json').read_text(encoding='utf-8'))
+        st.subheader('Exploratory spatial extension')
+        spatial_frame=pd.DataFrame(spatial_results['metrics'])
+        st.dataframe(spatial_frame,hide_index=True,use_container_width=True)
+        spatial_measure=st.selectbox('Spatial comparison metric',['auroc','f1','pixel_auroc','pixel_average_precision'],key='spatial_comparison_metric')
+        st.plotly_chart(px.bar(spatial_frame,x='category',y=spatial_measure,range_y=[0,1],
+            title=f'Exploratory spatial model: {spatial_measure}'),use_container_width=True)
+        spatial_category=st.selectbox('Spatial curves and confusion category',CATEGORIES,key='spatial_curve_category')
+        spatial_row=spatial_frame[spatial_frame.category==spatial_category].iloc[0]
+        st.plotly_chart(px.imshow([[int(spatial_row.tn),int(spatial_row.fp)],[int(spatial_row.fn),int(spatial_row.tp)]],
+            x=['Normal','Defect'],y=['Normal','Defect'],text_auto=True,
+            labels={'x':'Predicted','y':'Actual'},color_continuous_scale='Blues'),use_container_width=True)
+        spatial_curve=json.loads((ROOT/'results/localization/curves.json').read_text(encoding='utf-8'))[spatial_category]
+        l,r=st.columns(2)
+        l.plotly_chart(go.Figure(go.Scatter(x=spatial_curve['fpr'],y=spatial_curve['tpr'],mode='lines')).update_layout(
+            title='Spatial model: image-level ROC',xaxis_title='False positive rate',yaxis_title='True positive rate'),use_container_width=True)
+        r.plotly_chart(go.Figure(go.Scatter(x=spatial_curve['recall'],y=spatial_curve['precision'],mode='lines')).update_layout(
+            title='Spatial model: image-level precision-recall',xaxis_title='Recall',yaxis_title='Precision'),use_container_width=True)
+        st.caption('Follow-up developed after observing core benchmark results. Fixed normal-only fitting/calibration; '
+                   'image and pixel metrics are exploratory reporting, not a new untouched test or a test-selected core replacement. '
+                   'Pixel scores use 224 x 224 masks, including zero masks for normal images.')
     st.write('Official training images are all normal. Within each category, a seeded 60/20/20 split supplies '
              'fit, threshold calibration and independent normal audit sets. Scaling sees only fit data. '
              'Thresholds use a normal-only split-conformal upper quantile targeting 10% false positives. '
@@ -238,12 +306,18 @@ else:
     st.write('AIC354 Machine Learning Fundamentals semester project · COMSATS University Islamabad, Lahore Campus · Fall 2026.')
     st.subheader('Dataset and features')
     st.write('MVTec AD has 5,354 industrial images across 15 categories: 3,629 normal training images, '
-             '467 normal test images and 1,258 defective test images. Pixel masks are preserved for future localization. '
+             '467 normal test images and 1,258 defective test images. Pixel masks support evaluation of the separate spatial extension. '
              'The dataset is released under CC BY-NC-SA 4.0 by MVTec Software GmbH.')
     st.markdown('[Official MVTec AD dataset](https://www.mvtec.com/research-teaching/datasets/mvtec-ad)')
     st.write('HOG encodes local edge orientation at 128×128 pixels into 1,764 features. Frozen ImageNet ResNet18 '
              'maps RGB images resized to 224×224 and normalized with ImageNet statistics to 512 features. '
              'The final classification layer is removed; no large network is trained from scratch.')
+    if spatial_registry:
+        st.subheader('Spatial inspection')
+        st.write('The patch_nn option compares local CNN descriptors with normal reference patches. '
+                 'Its genuine distance map highlights unusual regions and uses a fixed normal-calibration color scale. '
+                 'Its own image threshold is calibrated on normal images. Colors are not defect probabilities. '
+                 'Image and 224-square pixel evaluation are reported separately as an exploratory follow-up.')
     for title, explanation in [
         ('Isolation Forest', 'Random partitions isolate unusual observations with shorter paths. Used with HOG and ResNet18.'),
         ('One-Class SVM', 'An RBF boundary encloses typical normal HOG descriptors after training-only standardization.'),
@@ -257,5 +331,6 @@ else:
     st.subheader('Limitations and appropriate use')
     st.write('Academic prototype, not a certified industrial safety system. Category selection is manual. '
              'Lighting, camera angle, unseen materials and domain shifts can cause errors. Global image features '
-             'may miss small defects. There is no pixel localization, defect-type classifier or guarantee of safety. '
+             'may miss small defects. Spatial maps are available only with the separately evaluated patch_nn extension. '
+             'There is no defect-type classifier or guarantee of safety. '
              'Review suspect products with a human inspector. A normal prediction does not certify a product.')

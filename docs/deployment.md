@@ -1,6 +1,7 @@
 # Streamlit Community Cloud deployment
 
-**Current deployment URL: PENDING. No app has been published.**
+**User-supplied app:** https://defectvision-xyfnftbfgeeg9gysw9ws4p.streamlit.app/ .
+Live health/full updated-inference verification is pending from this restricted environment.
 
 This is prepared for a CPU Streamlit process; training is offline. No dataset is needed in the hosted app.
 Sites hosting uses static/Worker outputs and does not run this Python ML server; use the requested
@@ -60,3 +61,12 @@ terminal command arguments, model files, screenshots or the notebook.
 
 Official guide: https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app
 Review current host resource limits before publication; no cloud account or capacity has been verified here.
+
+## Spatial update
+
+After `scripts.train_localization` and `scripts.report_localization` complete, packaging includes the
+15 additional trusted banks, spatial registry and actual image/pixel result metadata. Run the updated
+deployment smoke test, commit the prepared folder and use Publish_DefectVision.bat from your normal
+Windows session. The inspection default becomes patch_nn for its requested map output, with the
+original core candidate retained for the four-experiment study. Test the actual cable/leather examples,
+fixed-scale map, analytics and history after the cloud update. Do not claim every example is correct.

@@ -1,0 +1,3 @@
+# Preserve exact bytes: JSON registries and manifests have SHA256 provenance.
+# Python accepts these source files on Windows and Linux without EOL rewriting.
+* -text

@@ -1,5 +1,4 @@
 """DefectVision AI — run with: streamlit run app.py"""
-import io
 import json
 import time
 from datetime import datetime, timezone
@@ -21,8 +20,6 @@ st.markdown('''<style>
 h1{letter-spacing:-.035em} div[data-testid="stMetric"]{background:#122236;
 padding:1.2rem;border:1px solid #29435a;border-radius:12px}
 div[data-testid="stSidebar"]{border-right:1px solid #29435a}
-.eyebrow{color:#22d3ee;letter-spacing:.2em;font-size:.78rem;font-weight:700}
-.intro{color:#a8b9cc;max-width:850px;font-size:1.1rem}
 </style>''', unsafe_allow_html=True)
 
 
@@ -50,6 +47,10 @@ def read_results(model_dir, result_dir, baseline_mode):
     return payload
 
 
+def open_workspace(page):
+    st.session_state['workspace_page'] = page
+
+
 model_dir, result_dir, baseline_mode = ROOT/'models', ROOT/'results', False
 try:
     registry = read_registry()
@@ -71,7 +72,6 @@ st.sidebar.success(f'{len(registry["artifacts"])} core detectors available') if 
 st.sidebar.caption('AIC354 · COMSATS Lahore · Fall 2026')
 st.sidebar.caption('Academic prototype. Not a certified industrial safety system.')
 st.session_state.setdefault('history', [])
-st.markdown('<p class="eyebrow">DEFECTVISION / QUALITY INTELLIGENCE</p>', unsafe_allow_html=True)
 available_experiments = ([e for e in EXPERIMENTS if all(f'{e}/{c}' in registry['artifacts'] for c in CATEGORIES)]
                          if registry else list(EXPERIMENTS))
 core_experiments = available_experiments.copy()
@@ -81,39 +81,30 @@ except (ValueError,OSError,KeyError,json.JSONDecodeError):
     spatial_registry = None
 if spatial_registry is not None:
     available_experiments = core_experiments+['patch_nn']
-    st.sidebar.caption('15 spatial detectors available with evaluated anomaly maps.')
+    st.sidebar.caption('Spatial maps available')
 if baseline_mode:
     st.warning('HOG baseline only: both traditional experiments cover all 15 categories. '
                'ResNet experiments and final model are pending; this is not the completed four-model comparison.')
 
 if page == 'Dashboard':
-    st.title('A closer look. A smarter inspection.')
-    st.markdown('<p class="intro">Inspect industrial products with category-specific anomaly detectors. '
-                'Compare classical vision with frozen deep features, with traceable decisions and evaluation.</p>',
-                unsafe_allow_html=True)
+    st.title('Dashboard')
+    actions = st.columns(2)
+    actions[0].button('Inspect a product', type='primary', use_container_width=True,
+                      on_click=open_workspace, args=('Product Inspection',))
+    actions[1].button('View model analytics', use_container_width=True,
+                      on_click=open_workspace, args=('Model Analytics',))
     stats = st.columns(4)
     stats[0].metric('Benchmark images', '5,354')
     stats[1].metric('Product categories', '15')
-    stats[2].metric('Trained / required core experiments', f'{len(core_experiments) if registry else 0} / 4')
+    stats[2].metric('Core methods', len(core_experiments) if registry else 0)
     stats[3].metric('Core detectors', len(registry['artifacts']) if registry else 'Pending')
-    st.caption('Benchmark specifications above describe official MVTec AD; they are not a claim of locally loaded data.')
-    if spatial_registry:
-        st.info('Additional spatial inspection is available: 15 evaluated patch-neighbor detectors with real anomaly maps. '
-                'This exploratory extension is separate from the four core experiments.')
-    if registry:
-        st.success(f"Validated full dataset: {registry['dataset']['total_images']:,} images. "
-                   f"Predeclared core candidate: {registry.get('final_model') or 'Pending — ResNet18+kNN'}.")
-    else:
+    if not registry:
         st.warning('Training has not completed. Prepare the full dataset, train all four experiments, '
                    'then evaluate. See README.md for commands. Inspection is disabled until artifacts are ready.')
     left, right = st.columns([3, 2])
     with left:
         st.subheader('Supported product lines')
         st.write(' · '.join(c.replace('_', ' ').title() for c in CATEGORIES))
-        st.subheader('From image to inspection')
-        st.write('Select a category → upload an image → extract visual features → score against normal references '
-                 '→ compare with a calibrated threshold → review the recommendation.')
-        st.info('Open Product Inspection or Model Analytics from the workspace navigation.')
     with right:
         st.subheader('Measured performance')
         if result_data:
@@ -131,18 +122,16 @@ if page == 'Dashboard':
 
 elif page == 'Product Inspection':
     st.title('Product inspection')
-    st.write('Choose the correct product category before inspection. Scores are model-specific, not probabilities.')
-    st.caption('Predictions can miss defects and raise false alarms. Dataset demo reference labels are shown separately after inspection.')
-    if spatial_registry:
-        st.info('Choose patch_nn for spatial inspection and a model-generated anomaly heatmap. '
-                'The four original models provide image-level decisions.')
     a, b = st.columns(2)
-    category = a.selectbox('Product category', CATEGORIES, format_func=lambda x: x.replace('_', ' ').title(), key='inspection_category')
+    category = a.selectbox('Product category', CATEGORIES, format_func=lambda x: x.replace('_', ' ').title(),
+                          key='inspection_category', help='Select the category that matches your product.')
     # Default chosen for the requested map capability, before extension test results.
     # The original core study's predeclared candidate/metrics remain unchanged.
     selected = 'patch_nn' if spatial_registry else (registry.get('final_model') if registry else None)
     default = available_experiments.index(selected) if selected in available_experiments else 0
-    experiment = b.selectbox('Detection model', available_experiments, index=default, key='inspection_model')
+    experiment = b.selectbox('Detection model', available_experiments, index=default, key='inspection_model',
+                            help='patch_nn includes anomaly maps; the core models provide image-level results.'
+                            if spatial_registry else 'Choose a trained image-level detector.')
     source = st.radio('Image source', ['Upload image', 'Demo image'], horizontal=True, key='inspection_source')
     image_source, data_root = None, None
     if source == 'Upload image':
@@ -161,10 +150,10 @@ elif page == 'Product Inspection':
                 defect = path.stem.rsplit('_',1)[0] if path.parent.name==category else path.parent.name
                 label = 'Normal example' if defect=='good' else f'Defect example: {defect.replace("_"," ")}'
                 return f'{label} · {path.name}'
-            image_source = st.selectbox('Example with known reference label', examples,
-                                       format_func=label_example, key='inspection_example')
-            st.caption('Packaged demo images are resized MVTec AD derivatives under CC BY-NC-SA 4.0. '
-                       'Live scores on resized images may differ from original-image benchmark scores.')
+            image_source = st.selectbox('Demo image', examples,
+                                       format_func=label_example, key='inspection_example',
+                                       help='Packaged examples are resized MVTec AD images (CC BY-NC-SA 4.0). '
+                                            'Their scores can differ from the original-image benchmark.')
         else:
             st.info('No licensed examples installed. Upload your own product image, or use a local prepared dataset.')
     if image_source is not None:
@@ -259,7 +248,6 @@ elif page == 'Model Analytics':
         pr.update_layout(title='Precision-recall', xaxis_title='Recall', yaxis_title='Precision')
         right.plotly_chart(pr, use_container_width=True)
         st.download_button('Download reported results CSV', metrics.to_csv(index=False), 'defectvision_metrics.csv','text/csv')
-    st.subheader('Evaluation protocol')
     if spatial_registry:
         spatial_results = json.loads((ROOT/'results/localization/metrics.json').read_text(encoding='utf-8'))
         st.subheader('Exploratory spatial extension')
@@ -282,11 +270,12 @@ elif page == 'Model Analytics':
         st.caption('Follow-up developed after observing core benchmark results. Fixed normal-only fitting/calibration; '
                    'image and pixel metrics are exploratory reporting, not a new untouched test or a test-selected core replacement. '
                    'Pixel scores use 224 x 224 masks, including zero masks for normal images.')
-    st.write('Official training images are all normal. Within each category, a seeded 60/20/20 split supplies '
-             'fit, threshold calibration and independent normal audit sets. Scaling sees only fit data. '
-             'Thresholds use a normal-only split-conformal upper quantile targeting 10% false positives. '
-             'The unchanged test split is used only for final reporting. ResNet18+kNN was predeclared, '
-             'not chosen by its test performance. Normal-only validation cannot establish defect recall.')
+    with st.expander('Evaluation methodology'):
+        st.write('Official training images are all normal. Within each category, a seeded 60/20/20 split supplies '
+                 'fit, threshold calibration and independent normal audit sets. Scaling sees only fit data. '
+                 'Thresholds use a normal-only split-conformal upper quantile targeting 10% false positives. '
+                 'The unchanged test split is used only for final reporting. ResNet18+kNN was predeclared, '
+                 'not chosen by its test performance. Normal-only validation cannot establish defect recall.')
 
 elif page == 'Inspection History':
     st.title('Inspection history')

@@ -68,7 +68,6 @@ st.sidebar.caption('INDUSTRIAL QUALITY INSPECTION')
 page = st.sidebar.radio('Workspace', ['Dashboard', 'Product Inspection', 'Model Analytics',
                                       'Inspection History', 'About and Methodology'], key='workspace_page')
 st.sidebar.divider()
-st.sidebar.success(f'{len(registry["artifacts"])} core detectors available') if registry else st.sidebar.warning('Models unavailable')
 st.sidebar.caption('AIC354 · COMSATS Lahore · Fall 2026')
 st.sidebar.caption('Academic prototype. Not a certified industrial safety system.')
 st.session_state.setdefault('history', [])
